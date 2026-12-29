@@ -6,8 +6,12 @@ base: main @ 0444089
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | t1 | implementation | validated | normal | session-default | ses_d3e1f9f00ffexNli3JxTD3oDfS | flowdeck-t1-panel-ui / t1-panel-ui | 7d8f183 | 2 | — |
 | t2 | verification | validated | normal | session-default | ses_d3dd7b126ffeHHm04u3WpUJBRf | flowdeck-t2-verify / t2-verify | 7d8f183 | 0 | t1 |
+| t3 | implementation | dispatched | normal | session-default | pending | pending / t3-disk-runs | — | 0 | — |
 
 ## Decisions
+- 2026-12-29: t3 = disk-read merge for full run history (user chose via card "Read run files from disk"). Add `openchamber.contributes.filesystem: ["~/.config/openchamber/workflow-runs/*.json"]`, panel reads run files via host.listDir+readFile and merges with session API results (API entry wins on run-id conflict); orphan (parentSessionId null) runs shown but click → informative banner (host openWorkflowRun filter blocks them); NOT_GRANTED → banner asking re-approval, fall back to API-only. (rejected: API-only + notice — shows ~7 of 262 runs; rejected: upstream request only — no immediate fix)
+- 2026-12-29: Root cause of missing runs: host workflow-reads endpoint filters `run.parentSessionId === sessionId` — trigger/webhook/scheduled runs (parentSessionId null) are invisible to ALL guest APIs; 255 of 262 runs on disk are orphaned. Not a panel bug (panel correctly renders everything the API returns). Evidence: app.asar workflow-reads handler + run-file census.
+- 2026-12-29: Simplification pass deferred until t3 integrates — one pass over the full delta (base..final HEAD) instead of two partial passes. main pushed to origin at bcbf6b1 (includes t1 merge + ledger).
 - 2026-12-29: End-to-end verification at integration commit satisfied by t2's ACCEPT evidence — `git diff 7d8f183 d0eea0c --stat` shows only the ledger file differs (integration tree == verified snapshot for all shipped content), guest-check exit 0 at d0eea0c. (rejected: dispatch a duplicate verification pass — no content delta to verify)
 - 2026-12-29: Integration merge d0eea0c (no-ff) of validated 7d8f183 into main; conflict-free; t1 worktree + branch removed after moving the implementer session back to the main checkout first (its worktree .opencode/ harness metadata was the only untracked content).
 - 2026-12-29: t1 quality-gate round 1 = request-changes (reviewer ses_d3df0d10cffevDj8b4XXQDyDB3). Blocking: loading-snapshot/incomplete-page swallowing could render false "No workflow runs"; rework = loading counter + incomplete-page failure counting + Map dedup + header keydown stopPropagation. Skipped reviewer suggestions 2 (setBadge null in outer catch) and 4 (stale banner) as follow-ups. All 8 requirements met, security clean (no innerHTML), bundle matches source.
@@ -39,3 +43,7 @@ base: main @ 0444089
 - .opencode/ is NOT gitignored — ledger is tracked and must be committed with explicit paths (never git add -A; .opencode/.modelselect-cache/ is untracked cache noise, exclude).
 - Run data dir: ~/.config/openchamber/workflow-runs/ (wf_*.json, 260 files). DIRECTORY_NAME="workflow-runs".
 - host.openSession(sessionId, options?) exists but is NOT used per user decision (run detail, not session chat).
+- Host workflow-reads endpoint (app.asar): `runs = deps.list({sessionId}).filter(run => run.parentSessionId === sessionId && !isUnderNodesRoot(run.directory))` — session-scoped ONLY. Same filter on operation "open" → openWorkflowRun(orphanRun) → NOT_FOUND.
+- Run-file census: 262 runs, only 7 have parentSessionId (daily 2/114, merge 4/81, sentry 1/24, enable-free-models 0/43). Orphan runs = webhook/scheduled/trigger origin.
+- Guest file API: relative path = `files` capability (project); `/…` or `~/…` = `filesystem` capability, must match `contributes.filesystem` globs (1–16, start with / or ~/). readFile content cap 2,000,000 chars. Manifest key: `openchamber.contributes.filesystem`.
+- Run files on disk carry full records: id, name, savedName, state, attempt, createdAt/startedAt/endedAt, currentPhase, phases, agents, agentsStarted, directory, parentSessionId, version (FILE_VERSION=2, MAX_FINISHED_PER_WORKFLOW=500).
