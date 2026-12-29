@@ -4,10 +4,13 @@ base: main @ 0444089
 
 | id | kind | status | complexity | model | session | worktree/branch | validated_commit | rounds | depends_on |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| t1 | implementation | dispatched | normal | session-default | pending | pending | — | 0 | — |
-| t2 | verification | pending | normal | session-default | pending | pending | — | 0 | t1 |
+| t1 | implementation | validated | normal | session-default | ses_d3e1f9f00ffexNli3JxTD3oDfS | flowdeck-t1-panel-ui / t1-panel-ui | 7d8f183 | 2 | — |
+| t2 | verification | validated | normal | session-default | ses_d3dd7b126ffeHHm04u3WpUJBRf | flowdeck-t2-verify / t2-verify | 7d8f183 | 0 | t1 |
 
 ## Decisions
+- 2026-12-29: End-to-end verification at integration commit satisfied by t2's ACCEPT evidence — `git diff 7d8f183 d0eea0c --stat` shows only the ledger file differs (integration tree == verified snapshot for all shipped content), guest-check exit 0 at d0eea0c. (rejected: dispatch a duplicate verification pass — no content delta to verify)
+- 2026-12-29: Integration merge d0eea0c (no-ff) of validated 7d8f183 into main; conflict-free; t1 worktree + branch removed after moving the implementer session back to the main checkout first (its worktree .opencode/ harness metadata was the only untracked content).
+- 2026-12-29: t1 quality-gate round 1 = request-changes (reviewer ses_d3df0d10cffevDj8b4XXQDyDB3). Blocking: loading-snapshot/incomplete-page swallowing could render false "No workflow runs"; rework = loading counter + incomplete-page failure counting + Map dedup + header keydown stopPropagation. Skipped reviewer suggestions 2 (setBadge null in outer catch) and 4 (stale banner) as follow-ups. All 8 requirements met, security clean (no innerHTML), bundle matches source.
 - 2026-12-29: Group runs by run.name (grouped per project+name). — run.name == savedName in 100% of 260 stored runs; guest summaries exclude savedName so it's the only viable key; host's own workflowOfRun uses savedName ?? name. (rejected: group by savedName — unavailable to guests; group by session — user asked for workflow grouping)
 - 2026-12-29: Run name click → host.openWorkflowRun(sessionId, runId) (unchanged from current). — user explicitly chose this over openSession. (rejected: openSession — user decision)
 - 2026-12-29: Bottom bar = refresh + open Workflows panel only. — user decision.
