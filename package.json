@@ -8,7 +8,7 @@
     "engines": { "openchamber": ">=2.12.0" },
     "id": "flowdeck",
     "name": "Flowdeck",
-    "icon": "git-merge",
+    "icon": "flow-chart",
     "contributes": {
       "panel": { "entry": "panel/index.html", "mobile": true },
       "capabilities": ["sessions", "workflows"]
