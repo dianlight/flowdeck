@@ -22,6 +22,7 @@ interface RunInfo {
   sessionTitle: string;
   projectId: string;
   projectName: string;
+  projectDirectory: string;
   runId: string;
   name: string;
   state: string;
@@ -37,7 +38,9 @@ interface RunInfo {
 interface RunGroup {
   key: string;
   name: string;
+  projectId: string;
   projectName: string;
+  projectDirectory: string;
   runs: RunInfo[];
 }
 
@@ -86,12 +89,17 @@ html, body { margin: 0; padding: 0; height: 100%; }
 .fd-list { display: flex; flex-direction: column; gap: 2px; outline: none; }
 .fd-group { display: flex; flex-direction: column; gap: 2px; }
 .fd-gh { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 10px 4px 4px; background: var(--oc-bg, #fff); }
-.fd-gh-name { font-size: 0.8125rem; font-weight: 600; text-align: left; background: none; border: 0; padding: 0; color: inherit; font-family: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-button.fd-gh-link { cursor: pointer; }
-button.fd-gh-link:hover { text-decoration: underline; }
-.fd-gh-project { font-size: 0.75rem; color: var(--oc-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fd-gh-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; font-size: 0.8125rem; font-weight: 600; text-align: left; background: none; border: 0; padding: 0; color: inherit; font-family: inherit; cursor: pointer; }
+.fd-gh-toggle:hover .fd-gh-name { text-decoration: underline; }
+.fd-gh-chevron { flex: 0 0 auto; width: 1em; color: var(--oc-muted, #6b7280); font-size: 0.75rem; }
+.fd-gh-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-gh-open { flex: 0 0 auto; background: none; border: 0; padding: 0 2px; color: var(--oc-muted, #6b7280); cursor: pointer; font: inherit; font-size: 0.75rem; line-height: 1; }
+.fd-gh-open:hover { color: var(--oc-fg, #111827); }
+.fd-gh-project { font-size: 0.75rem; color: var(--oc-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; background: none; border: 0; padding: 0; font-family: inherit; text-align: left; }
+button.fd-gh-project { cursor: pointer; }
+button.fd-gh-project:hover { text-decoration: underline; color: var(--oc-fg, #111827); }
 .fd-gh-count { margin-left: auto; flex: 0 0 auto; }
-.fd-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.fd-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 22px; border-radius: 6px; cursor: pointer; min-width: 0; }
 .fd-row:hover { background: var(--oc-hover, rgba(0, 0, 0, 0.05)); }
 .fd-row[data-active="true"] { background: var(--oc-selection, rgba(0, 0, 0, 0.1)); }
 .fd-glyph { flex: 0 0 auto; width: 1.25em; text-align: center; font-size: 0.8125rem; line-height: 1; }
@@ -104,16 +112,31 @@ button.fd-gh-link:hover { text-decoration: underline; }
 .fd-row-title { font-size: 0.875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fd-row-sub { font-size: 0.75rem; color: var(--oc-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fd-row-badge { flex: 0 0 auto; }
+.fd-notice { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--oc-border, #e5e7eb); background: var(--oc-surface, #f9fafb); }
+.fd-notice[data-tone="warning"] { border-color: color-mix(in srgb, var(--oc-warning, #d97706) 35%, var(--oc-border, #e5e7eb)); }
+.fd-notice[data-tone="error"] { border-color: color-mix(in srgb, var(--oc-error, #dc2626) 35%, var(--oc-border, #e5e7eb)); }
+.fd-notice-body { flex: 1 1 auto; min-width: 0; }
+.fd-notice-title { font-size: 0.8125rem; font-weight: 600; }
+.fd-notice-text { font-size: 0.75rem; color: var(--oc-muted, #6b7280); margin-top: 2px; }
+.fd-notice-actions { display: flex; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; }
 `;
+
+const PENDING_RUN_KEY = 'flowdeck.pendingOpenRun';
 
 let mounted = false;
 let isPhone = false;
+let currentDirectory: string | null = null;
 let runs: RunInfo[] = [];
+let projectLatestSession = new Map<string, string>();
+let projectDirs = new Map<string, string>();
+let collapsedGroups = new Set<string>();
+let collapseTouched = new Set<string>();
 let loading = false;
 let activeId: string | null = null;
 let loadNotice: BannerProps | null = null;
 let actionNotice: BannerProps | null = null;
-let bannerHandles: BannerHandle[] = [];
+let switchRunNotice: RunInfo | null = null;
+let bannerHandles: { dispose(): void }[] = [];
 let listEl: HTMLElement | null = null;
 let navItems: NavigableItem[] = [];
 let refreshButton: ReturnType<typeof mountButton> | null = null;
@@ -195,6 +218,7 @@ function toRunInfo(run: GuestWorkflowRun, session: GuestSessionRecord, project: 
     sessionTitle: session.title || session.id,
     projectId: project.id,
     projectName: project.name || project.directory || project.id,
+    projectDirectory: project.directory || '',
     runId: run.id,
     name: run.name || 'Untitled',
     state: run.state || 'unknown',
@@ -212,14 +236,37 @@ function optionKey(run: RunInfo): string {
   return `fd-opt-${run.runId}`.replace(/[^\w-]/g, '_');
 }
 
-function groupRuns(all: RunInfo[]): { groups: RunGroup[]; byId: Map<string, RunInfo> } {
+function normalizePath(value: string): string {
+  return value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+}
+
+function isSameOrInside(parent: string, child: string): boolean {
+  const p = normalizePath(parent);
+  const c = normalizePath(child);
+  return p === c || c.startsWith(p + '/');
+}
+
+function resolveCurrentProjectId(): string | null {
+  if (!currentDirectory) return null;
+  const current = normalizePath(currentDirectory);
+  let best: { id: string; len: number } | null = null;
+  for (const [projectId, dir] of projectDirs) {
+    if (!dir) continue;
+    const nd = normalizePath(dir);
+    if (!isSameOrInside(nd, current)) continue;
+    if (!best || nd.length > best.len) best = { id: projectId, len: nd.length };
+  }
+  return best?.id ?? null;
+}
+
+function groupRuns(all: RunInfo[]): { groups: RunGroup[]; byId: Map<string, RunInfo>; currentProject: string | null } {
   const map = new Map<string, RunGroup>();
   const byId = new Map<string, RunInfo>();
   for (const run of all) {
     const key = `${run.projectId}\u0000${run.name}`;
     let group = map.get(key);
     if (!group) {
-      group = { key, name: run.name || 'Untitled', projectName: run.projectName, runs: [] };
+      group = { key, name: run.name || 'Untitled', projectId: run.projectId, projectName: run.projectName, projectDirectory: run.projectDirectory, runs: [] };
       map.set(key, group);
     }
     group.runs.push(run);
@@ -227,8 +274,19 @@ function groupRuns(all: RunInfo[]): { groups: RunGroup[]; byId: Map<string, RunI
   }
   const groups = [...map.values()];
   for (const group of groups) group.runs.sort((a, b) => b.createdAt - a.createdAt);
-  groups.sort((a, b) => (b.runs[0]?.createdAt ?? 0) - (a.runs[0]?.createdAt ?? 0));
-  return { groups, byId };
+  const currentProject = resolveCurrentProjectId();
+  groups.sort((a, b) => {
+    const ac = currentProject && a.projectId === currentProject ? 0 : 1;
+    const bc = currentProject && b.projectId === currentProject ? 0 : 1;
+    if (ac !== bc) return ac - bc;
+    const ap = a.projectName.localeCompare(b.projectName, undefined, { sensitivity: 'base' });
+    if (ap !== ap) return 0;
+    if (ap !== 0) return ap;
+    const an = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    if (an !== 0) return an;
+    return (b.runs[0]?.createdAt ?? 0) - (a.runs[0]?.createdAt ?? 0);
+  });
+  return { groups, byId, currentProject };
 }
 
 function span(className: string, text: string): HTMLSpanElement {
@@ -276,7 +334,20 @@ function buildRow(run: RunInfo, id: string, pos: number, setSize: number): HTMLD
   return row;
 }
 
-function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>): { el: HTMLElement; items: NavigableItem[] } {
+function isGroupCollapsed(group: RunGroup, currentProject: string | null): boolean {
+  if (collapseTouched.has(group.key)) return collapsedGroups.has(group.key);
+  return !(currentProject && group.projectId === currentProject);
+}
+
+function toggleGroup(group: RunGroup, currentProject: string | null): void {
+  const collapsed = isGroupCollapsed(group, currentProject);
+  collapseTouched.add(group.key);
+  if (collapsed) collapsedGroups.delete(group.key);
+  else collapsedGroups.add(group.key);
+  render();
+}
+
+function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>, currentProject: string | null): { el: HTMLElement; items: NavigableItem[] } {
   const list = document.createElement('div');
   list.className = 'oc-sdk fd-list';
   list.setAttribute('role', 'listbox');
@@ -287,6 +358,7 @@ function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>): { el: HTM
   let pos = 0;
   const total = groups.reduce((n, g) => n + g.runs.length, 0);
   for (const group of groups) {
+    const collapsed = isGroupCollapsed(group, currentProject);
     const groupEl = document.createElement('div');
     groupEl.className = 'fd-group';
     groupEl.setAttribute('role', 'group');
@@ -296,31 +368,55 @@ function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>): { el: HTM
     const head = document.createElement('div');
     head.className = 'fd-gh';
     head.id = headId;
-    if (isPhone) {
-      head.append(span('fd-gh-name', group.name));
-    } else {
-      const link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'fd-gh-name fd-gh-link';
-      link.tabIndex = -1;
-      link.textContent = group.name;
-      link.addEventListener('click', () => void openWorkflows());
-      // The button is a DOM child of the listbox: without this, Enter/Space
-      // bubbles into the listbox handler, which opens the active run instead.
-      link.addEventListener('keydown', (event) => event.stopPropagation());
-      head.append(link);
+
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'fd-gh-toggle';
+    toggle.tabIndex = -1;
+    toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    toggle.title = collapsed ? 'Show runs' : 'Hide runs';
+    const chevron = span('fd-gh-chevron', collapsed ? '▸' : '▾');
+    chevron.setAttribute('aria-hidden', 'true');
+    toggle.append(chevron, span('fd-gh-name', group.name));
+    toggle.addEventListener('click', () => { toggleGroup(group, currentProject); listEl?.focus(); });
+    toggle.addEventListener('keydown', (event) => event.stopPropagation());
+    head.append(toggle);
+
+    if (!isPhone) {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'fd-gh-open';
+      openBtn.tabIndex = -1;
+      openBtn.title = 'Open Workflows panel';
+      openBtn.setAttribute('aria-label', `Open Workflows panel for ${group.name}`);
+      openBtn.textContent = '↗';
+      openBtn.addEventListener('click', () => void openWorkflows());
+      openBtn.addEventListener('keydown', (event) => event.stopPropagation());
+      head.append(openBtn);
     }
-    head.append(span('fd-gh-project', group.projectName));
+
+    const projectBtn = document.createElement('button');
+    projectBtn.type = 'button';
+    projectBtn.className = 'fd-gh-project';
+    projectBtn.tabIndex = -1;
+    projectBtn.textContent = group.projectName;
+    projectBtn.title = `Open ${group.projectName}`;
+    projectBtn.addEventListener('click', () => void openProject(group.projectId));
+    projectBtn.addEventListener('keydown', (event) => event.stopPropagation());
+    head.append(projectBtn);
+
     const countHost = span('fd-gh-count', '');
     head.append(countHost);
     mountBadge(countHost, { label: `${group.runs.length} ${group.runs.length === 1 ? 'run' : 'runs'}` });
     groupEl.append(head);
 
-    for (const run of group.runs) {
-      const id = optionKey(run);
-      items.push({ id });
-      pos += 1;
-      groupEl.append(buildRow(run, id, pos, total));
+    if (!collapsed) {
+      for (const run of group.runs) {
+        const id = optionKey(run);
+        items.push({ id });
+        pos += 1;
+        groupEl.append(buildRow(run, id, pos, total));
+      }
     }
     list.append(groupEl);
   }
@@ -358,6 +454,39 @@ function paintBanners(): void {
   if (!bannerSlot) return;
   for (const handle of bannerHandles) handle.dispose();
   bannerHandles = [];
+  if (switchRunNotice) {
+    const run = switchRunNotice;
+    const notice = document.createElement('div');
+    notice.className = 'fd-notice';
+    notice.dataset.tone = 'warning';
+    notice.setAttribute('role', 'alert');
+    const body = document.createElement('div');
+    body.className = 'fd-notice-body';
+    const title = document.createElement('div');
+    title.className = 'fd-notice-title';
+    title.textContent = 'Run belongs to another project';
+    const text = document.createElement('div');
+    text.className = 'fd-notice-text';
+    text.textContent = `Switch to ${run.projectName} to open “${run.name}”.`;
+    body.append(title, text);
+    const actions = document.createElement('div');
+    actions.className = 'fd-notice-actions';
+    notice.append(body, actions);
+    bannerSlot.append(notice);
+    bannerHandles.push(mountButton(actions, {
+      label: 'Switch and open',
+      variant: 'primary',
+      size: 'xs',
+      onClick: () => { const target = switchRunNotice; switchRunNotice = null; actionNotice = null; render(); if (target) void switchAndOpenRun(target); },
+    }));
+    bannerHandles.push(mountButton(actions, {
+      label: 'Dismiss',
+      variant: 'outline',
+      size: 'xs',
+      onClick: () => { switchRunNotice = null; render(); },
+    }));
+    bannerHandles.push({ dispose: () => notice.remove() });
+  }
   const notices = [actionNotice, loadNotice].filter((n): n is BannerProps => n !== null);
   for (const notice of notices) bannerHandles.push(mountBanner(bannerSlot, notice));
 }
@@ -370,7 +499,7 @@ function paintContent(): void {
   listEl = null;
   navItems = [];
 
-  const { groups, byId } = groupRuns(runs);
+  const { groups, byId, currentProject } = groupRuns(runs);
   currentById = byId;
 
   if (loading && groups.length === 0) {
@@ -384,9 +513,10 @@ function paintContent(): void {
     }
   } else {
     if (activeId && !byId.has(activeId)) activeId = null;
-    const built = buildListbox(groups, byId);
+    const built = buildListbox(groups, byId, currentProject);
     listEl = built.el;
     navItems = built.items;
+    if (activeId && !built.items.some((item) => item.id === activeId)) activeId = null;
     scroller.append(built.el);
     built.el.addEventListener('keydown', onListKeydown);
     setActive(activeId);
@@ -405,6 +535,84 @@ function updateBar(): void {
   refreshButton?.update({ disabled: loading, loading });
 }
 
+async function openProject(projectId: string): Promise<void> {
+  const sessionId = projectLatestSession.get(projectId);
+  if (!sessionId) {
+    actionNotice = {
+      tone: 'warning',
+      title: "Couldn't open project",
+      body: 'No session found for this project yet.',
+      action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
+    };
+    render();
+    return;
+  }
+  try {
+    await host.openSession(sessionId);
+    if (actionNotice || switchRunNotice) {
+      actionNotice = null;
+      switchRunNotice = null;
+      render();
+    }
+  } catch (err) {
+    actionNotice = {
+      tone: 'error',
+      title: "Couldn't open project",
+      body: errText(err),
+      action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
+    };
+    render();
+  }
+}
+
+async function switchAndOpenRun(run: RunInfo): Promise<void> {
+  if (!run.sessionId) return;
+  try {
+    await host.storage.set(PENDING_RUN_KEY, { sessionId: run.sessionId, runId: run.runId });
+  } catch {
+    // Best-effort: still try switching; the run may be opened manually after.
+  }
+  try {
+    await host.openSession(run.sessionId);
+  } catch (err) {
+    try { await host.storage.delete(PENDING_RUN_KEY); } catch { /* ignore */ }
+    actionNotice = {
+      tone: 'error',
+      title: "Couldn't switch project",
+      body: errText(err),
+      action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
+    };
+    render();
+  }
+}
+
+async function consumePendingOpenRun(): Promise<void> {
+  let pending: unknown;
+  try {
+    pending = await host.storage.get(PENDING_RUN_KEY);
+  } catch {
+    return;
+  }
+  if (!pending || typeof pending !== 'object') return;
+  const rec = pending as { sessionId?: unknown; runId?: unknown };
+  if (typeof rec.sessionId !== 'string' || typeof rec.runId !== 'string') {
+    try { await host.storage.delete(PENDING_RUN_KEY); } catch { /* ignore */ }
+    return;
+  }
+  try { await host.storage.delete(PENDING_RUN_KEY); } catch { /* ignore */ }
+  try {
+    await host.openWorkflowRun(rec.sessionId, rec.runId);
+  } catch (err) {
+    actionNotice = {
+      tone: 'warning',
+      title: "Switched project, but couldn't open the run",
+      body: errText(err),
+      action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
+    };
+    render();
+  }
+}
+
 async function openRun(run: RunInfo): Promise<void> {
   if (!run.sessionId) {
     actionNotice = {
@@ -417,19 +625,17 @@ async function openRun(run: RunInfo): Promise<void> {
   }
   try {
     await host.openWorkflowRun(run.sessionId, run.runId);
-    if (actionNotice) {
+    if (actionNotice || switchRunNotice) {
       actionNotice = null;
+      switchRunNotice = null;
       render();
     }
   } catch (err) {
     if (err instanceof HostRequestError && err.code === 'HOST_REJECTED') {
-      actionNotice = {
-        tone: 'warning',
-        title: 'Run belongs to another project — switch project to open it',
-        body: 'Cross-project runs stay listed here; open the run from its own project.',
-        action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
-      };
+      switchRunNotice = run;
+      actionNotice = null;
     } else {
+      switchRunNotice = null;
       actionNotice = {
         tone: 'error',
         title: "Couldn't open run",
@@ -444,8 +650,9 @@ async function openRun(run: RunInfo): Promise<void> {
 async function openWorkflows(): Promise<void> {
   try {
     await host.openSurface('workflows');
-    if (actionNotice) {
+    if (actionNotice || switchRunNotice) {
       actionNotice = null;
+      switchRunNotice = null;
       render();
     }
   } catch (err) {
@@ -479,7 +686,7 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-function projectForDirectory(directory: string, projects: GuestProject[]): { projectId: string; projectName: string } {
+function projectForDirectory(directory: string, projects: GuestProject[]): { projectId: string; projectName: string; projectDirectory: string } {
   let best: GuestProject | null = null;
   for (const project of projects) {
     const dir = project.directory;
@@ -490,9 +697,9 @@ function projectForDirectory(directory: string, projects: GuestProject[]): { pro
       if (!best || dir.length > best.directory.length) best = project;
     }
   }
-  if (best) return { projectId: best.id, projectName: best.name || best.directory || best.id };
+  if (best) return { projectId: best.id, projectName: best.name || best.directory || best.id, projectDirectory: best.directory || directory };
   const name = baseName(directory) || directory || 'Unknown project';
-  return { projectId: `dir:${directory || name}`, projectName: name };
+  return { projectId: `dir:${directory || name}`, projectName: name, projectDirectory: directory };
 }
 
 function asString(value: unknown, fallback = ''): string {
@@ -533,6 +740,7 @@ function toDiskRunInfo(record: DiskRunRecord, projects: GuestProject[]): RunInfo
     sessionTitle: sessionId ? sessionId : 'Trigger run',
     projectId: project.projectId,
     projectName: project.projectName,
+    projectDirectory: project.projectDirectory,
     runId: id,
     name,
     state,
@@ -630,6 +838,7 @@ async function loadRuns(): Promise<void> {
   if (loading) return;
   loading = true;
   actionNotice = null;
+  switchRunNotice = null;
   updateBar();
   if (runs.length === 0) render(); // first load: show the spinner in place
 
@@ -642,15 +851,26 @@ async function loadRuns(): Promise<void> {
   try {
     const projectsSnap = await host.listProjects();
     const projects = projectsSnap.projects ?? [];
+    const nextProjectDirs = new Map<string, string>();
+    for (const project of projects) nextProjectDirs.set(project.id, project.directory || '');
     const refs: { session: GuestSessionRecord; project: GuestProject }[] = [];
+    const nextLatestSession = new Map<string, string>();
     await pool(projects, CONCURRENCY, async (project) => {
       try {
         const snap = await host.listSessions(project.id);
-        for (const session of snap.sessions ?? []) refs.push({ session, project });
+        const sessions = snap.sessions ?? [];
+        let best: GuestSessionRecord | null = null;
+        for (const session of sessions) {
+          refs.push({ session, project });
+          if (!best || (session.updatedAt || session.createdAt || 0) > (best.updatedAt || best.createdAt || 0)) best = session;
+        }
+        if (best) nextLatestSession.set(project.id, best.id);
       } catch {
         projectFailures += 1;
       }
     });
+    projectDirs = nextProjectDirs;
+    projectLatestSession = nextLatestSession;
 
     const collected = new Map<string, RunInfo>();
     const apiDone = (async () => {
@@ -778,10 +998,21 @@ function buildShell(): void {
 
 host.onReady((context) => {
   applyHostReady(context, document.documentElement);
+  currentDirectory = context.directory ?? currentDirectory;
   if (!mounted) {
     mounted = true;
     isPhone = context.device?.formFactor === 'phone';
     buildShell();
-    void loadRuns();
+    void (async () => {
+      await consumePendingOpenRun();
+      await loadRuns();
+    })();
+  } else {
+    render();
   }
+});
+
+host.onDirectory((directory) => {
+  currentDirectory = directory ?? null;
+  if (mounted) render();
 });
