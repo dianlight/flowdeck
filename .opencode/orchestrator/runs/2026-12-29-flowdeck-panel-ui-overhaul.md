@@ -1,4 +1,4 @@
-# run: flowdeck-panel-ui-overhaul   status: active
+# run: flowdeck-panel-ui-overhaul   status: done
 request: Improve Flowdeck extension panel UI: richer grouped list, status icons/colors, workflow icon for panel, rail badge for incomplete workflows, runs grouped under workflow, workflow name → Workflows panel link, run name → run detail link, bottom bar with refresh + open workflows. — acceptance: all 8 requirements implemented, build passes (openchamber-guest-bundle + openchamber-guest-check), code reviewed with no blocking issues, verified at integration commit.
 base: main @ 0444089
 
@@ -6,9 +6,14 @@ base: main @ 0444089
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | t1 | implementation | validated | normal | session-default | ses_d3e1f9f00ffexNli3JxTD3oDfS | flowdeck-t1-panel-ui / t1-panel-ui | 7d8f183 | 2 | — |
 | t2 | verification | validated | normal | session-default | ses_d3dd7b126ffeHHm04u3WpUJBRf | flowdeck-t2-verify / t2-verify | 7d8f183 | 0 | t1 |
-| t3 | implementation | dispatched | normal | session-default | pending | pending / t3-disk-runs | — | 0 | — |
+| t3 | implementation | validated | normal | session-default | ses_d3da928edffeRXEJrPVI0wk9UX | flowdeck-t3-disk-runs / t3-disk-runs | 26599da (pre-conflict db638c0) | 2 | — |
 
 ## Decisions
+
+- 2026-12-29: t3 merge conflict (b2e2977 on main touched same panel files) resolved in t3 worktree by merging b2e2977 into t3-disk-runs, preserving both feature sets, regenerating main.js. Resolution commit 26599da reviewed (approve) + guest-check pass; integrated as 16521cf. (rejected: hand-merging minified bundle — regenerated from resolved main.ts)
+- 2026-12-29: t3 integration 16521cf merged to main; t2+t3 worktrees/branches removed. Simplification pass not run (no remaining in-scope risk flagged; defer).
+
+- 2026-12-29: t3 quality gate: request-changes (1 blocking — listDir NOT_FOUND on missing workflow-runs dir produced persistent warning; fixed by inner catch returning empty/no-issue). Re-review approved. Validated commit db638c0 (guest-check exit 0).
 - 2026-12-29: t3 = disk-read merge for full run history (user chose via card "Read run files from disk"). Add `openchamber.contributes.filesystem: ["~/.config/openchamber/workflow-runs/*.json"]`, panel reads run files via host.listDir+readFile and merges with session API results (API entry wins on run-id conflict); orphan (parentSessionId null) runs shown but click → informative banner (host openWorkflowRun filter blocks them); NOT_GRANTED → banner asking re-approval, fall back to API-only. (rejected: API-only + notice — shows ~7 of 262 runs; rejected: upstream request only — no immediate fix)
 - 2026-12-29: Root cause of missing runs: host workflow-reads endpoint filters `run.parentSessionId === sessionId` — trigger/webhook/scheduled runs (parentSessionId null) are invisible to ALL guest APIs; 255 of 262 runs on disk are orphaned. Not a panel bug (panel correctly renders everything the API returns). Evidence: app.asar workflow-reads handler + run-file census.
 - 2026-12-29: Simplification pass deferred until t3 integrates — one pass over the full delta (base..final HEAD) instead of two partial passes. main pushed to origin at bcbf6b1 (includes t1 merge + ledger).
