@@ -12,7 +12,7 @@
     "contributes": {
       "panel": { "entry": "panel/index.html", "mobile": true },
       "capabilities": ["sessions", "workflows"],
-      "filesystem": ["~/.config/openchamber/workflow-runs/*.json"]
+      "filesystem": ["~/.config/openchamber/workflow-runs", "~/.config/openchamber/workflow-runs/*.json"]
     }
   },
   "dependencies": { "@openchamber/sdk": "2.12.0" }
