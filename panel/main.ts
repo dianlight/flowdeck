@@ -18,7 +18,7 @@ const host = connectHost();
 const root = document.querySelector<HTMLElement>('#root')!;
 
 interface RunInfo {
-  sessionId: string;
+  sessionId: string | null;
   sessionTitle: string;
   projectId: string;
   projectName: string;
@@ -45,6 +45,10 @@ interface RunGroup {
 }
 
 const CONCURRENCY = 5;
+const DISK_CONCURRENCY = 6;
+const DISK_DIR = '~/.config/openchamber/workflow-runs';
+const DISK_FILE_RE = /^wf_.*\.json$/;
+const FILE_VERSION_MAX = 2;
 const INCOMPLETE_STATES = new Set(['running', 'awaiting-approval', 'waiting']);
 const GLYPHS: Record<string, string> = {
   completed: '✓',
@@ -54,6 +58,24 @@ const GLYPHS: Record<string, string> = {
   declined: '✋',
   'awaiting-approval': '🙋',
   waiting: '💤',
+};
+
+type DiskRunRecord = {
+  id?: unknown;
+  name?: unknown;
+  savedName?: unknown;
+  state?: unknown;
+  attempt?: unknown;
+  currentPhase?: unknown;
+  agentsTotal?: unknown;
+  agentsStarted?: unknown;
+  agents?: unknown;
+  createdAt?: unknown;
+  startedAt?: unknown;
+  endedAt?: unknown;
+  directory?: unknown;
+  parentSessionId?: unknown;
+  version?: unknown;
 };
 
 const PANEL_CSS = `
@@ -211,7 +233,7 @@ function toRunInfo(run: GuestWorkflowRun, session: GuestSessionRecord, project: 
 }
 
 function optionKey(run: RunInfo): string {
-  return `fd-opt-${run.sessionId}-${run.runId}`.replace(/[^\w-]/g, '_');
+  return `fd-opt-${run.runId}`.replace(/[^\w-]/g, '_');
 }
 
 function normalizePath(value: string): string {
@@ -544,6 +566,7 @@ async function openProject(projectId: string): Promise<void> {
 }
 
 async function switchAndOpenRun(run: RunInfo): Promise<void> {
+  if (!run.sessionId) return;
   try {
     await host.storage.set(PENDING_RUN_KEY, { sessionId: run.sessionId, runId: run.runId });
   } catch {
@@ -591,6 +614,15 @@ async function consumePendingOpenRun(): Promise<void> {
 }
 
 async function openRun(run: RunInfo): Promise<void> {
+  if (!run.sessionId) {
+    actionNotice = {
+      tone: 'warning',
+      title: 'Started by a trigger — the host only opens runs launched from a session.',
+      action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
+    };
+    render();
+    return;
+  }
   try {
     await host.openWorkflowRun(run.sessionId, run.runId);
     if (actionNotice || switchRunNotice) {
@@ -649,6 +681,159 @@ async function pool<T>(items: readonly T[], limit: number, task: (item: T) => Pr
   await Promise.all(workers);
 }
 
+function baseName(path: string): string {
+  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function projectForDirectory(directory: string, projects: GuestProject[]): { projectId: string; projectName: string; projectDirectory: string } {
+  let best: GuestProject | null = null;
+  for (const project of projects) {
+    const dir = project.directory;
+    if (!dir) continue;
+    const exact = directory === dir;
+    const prefixed = directory.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
+    if (exact || prefixed) {
+      if (!best || dir.length > best.directory.length) best = project;
+    }
+  }
+  if (best) return { projectId: best.id, projectName: best.name || best.directory || best.id, projectDirectory: best.directory || directory };
+  const name = baseName(directory) || directory || 'Unknown project';
+  return { projectId: `dir:${directory || name}`, projectName: name, projectDirectory: directory };
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function toDiskRunInfo(record: DiskRunRecord, projects: GuestProject[]): RunInfo | null {
+  const id = asString(record.id).trim();
+  if (!id) return null;
+  const name = asString(record.savedName).trim() || asString(record.name).trim() || 'Untitled';
+  const state = asString(record.state).trim() || 'unknown';
+  const attemptRaw = asNumber(record.attempt);
+  const attempt = attemptRaw && attemptRaw > 0 ? attemptRaw : 1;
+  const createdAt = asNumber(record.createdAt) ?? 0;
+  const startedAt = asNumber(record.startedAt);
+  const endedAt = asNumber(record.endedAt);
+  const currentPhaseRaw = asString(record.currentPhase).trim();
+  const directory = asString(record.directory).trim();
+  const parentSessionIdRaw = asString(record.parentSessionId).trim();
+  const sessionId = parentSessionIdRaw || null;
+
+  const agentsRaw = Array.isArray(record.agents) ? record.agents : [];
+  const agents = agentsRaw
+    .filter((a): a is { state?: unknown } => Boolean(a) && typeof a === 'object')
+    .map((a) => ({ state: asString((a as { state?: unknown }).state) }));
+  const agentsStarted = asNumber(record.agentsStarted);
+  const agentsTotal = agentsStarted !== null && agentsStarted > agents.length
+    ? agentsStarted
+    : (asNumber(record.agentsTotal) ?? agents.length);
+
+  const project = projectForDirectory(directory, projects);
+  return {
+    sessionId,
+    sessionTitle: sessionId ? sessionId : 'Trigger run',
+    projectId: project.projectId,
+    projectName: project.projectName,
+    projectDirectory: project.projectDirectory,
+    runId: id,
+    name,
+    state,
+    attempt,
+    currentPhase: currentPhaseRaw || null,
+    agentsTotal,
+    agents,
+    createdAt,
+    startedAt,
+    endedAt,
+  };
+}
+
+type DiskReadResult = { runs: RunInfo[]; issues: string[]; fsDenied: boolean };
+
+async function readDiskRuns(projects: GuestProject[]): Promise<DiskReadResult> {
+  const issues: string[] = [];
+  const runs: RunInfo[] = [];
+  try {
+    let listed: { entries?: { name: string; kind: string }[] };
+    try {
+      listed = await host.listDir(DISK_DIR);
+    } catch (err) {
+      if (err instanceof HostRequestError && err.code === 'NOT_FOUND') {
+        return { runs: [], issues: [], fsDenied: false };
+      }
+      throw err;
+    }
+    const files = (listed.entries ?? [])
+      .filter((entry) => entry.kind === 'file' && DISK_FILE_RE.test(entry.name))
+      .map((entry) => ({ name: entry.name, path: `${DISK_DIR}/${entry.name}` }));
+
+    let parseErrors = 0;
+    let missingFiles = 0;
+    let driftFiles = 0;
+    let badFiles = 0;
+
+    await pool(files, DISK_CONCURRENCY, async (file) => {
+      try {
+        const res = await host.readFile(file.path);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(res.content);
+        } catch {
+          parseErrors += 1;
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object') {
+          parseErrors += 1;
+          return;
+        }
+        const record = parsed as DiskRunRecord;
+        const version = asNumber(record.version);
+        if (version !== null && version > FILE_VERSION_MAX) {
+          driftFiles += 1;
+          return;
+        }
+        const info = toDiskRunInfo(record, projects);
+        if (!info) {
+          badFiles += 1;
+          return;
+        }
+        runs.push(info);
+      } catch (err) {
+        if (err instanceof HostRequestError && err.code === 'NOT_GRANTED') {
+          throw err;
+        }
+        if (err instanceof HostRequestError && err.code === 'NOT_FOUND') {
+          missingFiles += 1;
+          return;
+        }
+        // oversized content / other read errors
+        parseErrors += 1;
+      }
+    });
+
+    if (parseErrors) issues.push(`${parseErrors} disk run file(s) couldn't be read/parsed`);
+    if (missingFiles) issues.push(`${missingFiles} disk run file(s) went missing`);
+    if (driftFiles) issues.push(`${driftFiles} disk run file(s) skipped (newer schema version)`);
+    if (badFiles) issues.push(`${badFiles} disk run file(s) missing id`);
+    return { runs, issues, fsDenied: false };
+  } catch (err) {
+    if (err instanceof HostRequestError && err.code === 'NOT_GRANTED') {
+      return {
+        runs: [],
+        issues: ['Grant Flowdeck filesystem access (Settings → Extensions) to see trigger-started runs'],
+        fsDenied: true,
+      };
+    }
+    return { runs: [], issues: [`Disk runs couldn't be read (${errText(err)})`], fsDenied: false };
+  }
+}
+
 async function loadRuns(): Promise<void> {
   if (loading) return;
   loading = true;
@@ -688,58 +873,71 @@ async function loadRuns(): Promise<void> {
     projectLatestSession = nextLatestSession;
 
     const collected = new Map<string, RunInfo>();
-    await pool(refs, CONCURRENCY, async ({ session, project }) => {
-      try {
-        let offset = 0;
-        for (;;) {
-          const snap = await host.listWorkflowRuns(session.id, { runsOffset: offset });
-          if (snap.state === 'error') {
-            snapshotErrors += 1;
-            return;
+    const apiDone = (async () => {
+      await pool(refs, CONCURRENCY, async ({ session, project }) => {
+        try {
+          let offset = 0;
+          for (;;) {
+            const snap = await host.listWorkflowRuns(session.id, { runsOffset: offset });
+            if (snap.state === 'error') {
+              snapshotErrors += 1;
+              return;
+            }
+            if (snap.state === 'unavailable') {
+              snapshotUnavailable += 1;
+              return;
+            }
+            if (snap.state === 'loading') {
+              snapshotLoading += 1;
+              return;
+            }
+            const page = snap.runs ?? [];
+            for (const run of page) {
+              collected.set(run.id, toRunInfo(run, session, project));
+            }
+            if (snap.complete) break;
+            if (page.length === 0) {
+              // An incomplete page that yielded nothing: count it, never fail silently.
+              sessionReadFailures += 1;
+              return;
+            }
+            offset += page.length;
+            if (snap.runsTotal && offset > snap.runsTotal + 100) {
+              sessionReadFailures += 1;
+              return;
+            }
           }
-          if (snap.state === 'unavailable') {
-            snapshotUnavailable += 1;
-            return;
-          }
-          if (snap.state === 'loading') {
-            snapshotLoading += 1;
-            return;
-          }
-          const page = snap.runs ?? [];
-          for (const run of page) {
-            collected.set(`${session.id}\u0000${run.id}`, toRunInfo(run, session, project));
-          }
-          if (snap.complete) break;
-          if (page.length === 0) {
-            // An incomplete page that yielded nothing: count it, never fail silently.
-            sessionReadFailures += 1;
-            return;
-          }
-          offset += page.length;
-          if (snap.runsTotal && offset > snap.runsTotal + 100) {
-            sessionReadFailures += 1;
-            return;
-          }
+        } catch {
+          sessionReadFailures += 1;
         }
-      } catch {
-        sessionReadFailures += 1;
-      }
-    });
+      });
+    })();
+
+    const [diskResult] = await Promise.all([readDiskRuns(projects), apiDone]);
+
+    // API entries win (live state); disk fills in what the API can't see.
+    for (const run of diskResult.runs) {
+      if (!collected.has(run.runId)) collected.set(run.runId, run);
+    }
 
     runs = [...collected.values()].sort((a, b) => b.createdAt - a.createdAt);
 
     const issues: string[] = [];
+    issues.push(...diskResult.issues);
     if (projectFailures) issues.push(`${projectFailures} project(s) couldn't be listed`);
     if (sessionReadFailures) issues.push(`${sessionReadFailures} session(s) couldn't be read`);
     if (snapshotErrors) issues.push(`${snapshotErrors} session(s) returned a read error`);
     if (snapshotUnavailable) issues.push(`${snapshotUnavailable} session(s) have workflows unavailable`);
     if (snapshotLoading) issues.push(`${snapshotLoading} session(s) still loading`);
     const hard = projectFailures + sessionReadFailures + snapshotErrors > 0;
+    const fsDeniedOnly = diskResult.fsDenied && issues.length === diskResult.issues.length;
     loadNotice = issues.length === 0
       ? null
       : {
-          tone: hard ? 'error' : 'warning',
-          title: hard ? "Couldn't load all workflow runs" : 'Workflow runs unavailable',
+          tone: diskResult.fsDenied && fsDeniedOnly ? 'warning' : (hard ? 'error' : 'warning'),
+          title: diskResult.fsDenied && fsDeniedOnly
+            ? 'Filesystem access needed'
+            : (hard ? "Couldn't load all workflow runs" : 'Some workflow runs may be missing'),
           body: issues.join(' · '),
           action: retryProps(),
         };
