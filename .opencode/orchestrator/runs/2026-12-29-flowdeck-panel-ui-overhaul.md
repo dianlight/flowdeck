@@ -1,0 +1,38 @@
+# run: flowdeck-panel-ui-overhaul   status: active
+request: Improve Flowdeck extension panel UI: richer grouped list, status icons/colors, workflow icon for panel, rail badge for incomplete workflows, runs grouped under workflow, workflow name → Workflows panel link, run name → run detail link, bottom bar with refresh + open workflows. — acceptance: all 8 requirements implemented, build passes (openchamber-guest-bundle + openchamber-guest-check), code reviewed with no blocking issues, verified at integration commit.
+base: main @ 0444089
+
+| id | kind | status | complexity | model | session | worktree/branch | validated_commit | rounds | depends_on |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t1 | implementation | dispatched | normal | session-default | pending | pending | — | 0 | — |
+| t2 | verification | pending | normal | session-default | pending | pending | — | 0 | t1 |
+
+## Decisions
+- 2026-12-29: Group runs by run.name (grouped per project+name). — run.name == savedName in 100% of 260 stored runs; guest summaries exclude savedName so it's the only viable key; host's own workflowOfRun uses savedName ?? name. (rejected: group by savedName — unavailable to guests; group by session — user asked for workflow grouping)
+- 2026-12-29: Run name click → host.openWorkflowRun(sessionId, runId) (unchanged from current). — user explicitly chose this over openSession. (rejected: openSession — user decision)
+- 2026-12-29: Bottom bar = refresh + open Workflows panel only. — user decision.
+- 2026-12-29: Status style = glyph (leading text) + colored badge (tone). — user decision; emoji render color-independent, so badge tone carries the theme color.
+- 2026-12-29: Rail badge = count of unfinished runs (running, awaiting-approval, waiting). — user decision on semantics; platform limit: memory-only, cleared when panel opens, recomputed on load, stale while closed, absent until first open each app run; panel-scope badge accepted as recommended default (user approved plan without explicit badge choice).
+- 2026-12-29: Badge count passes null (not 0) at zero unfinished runs. — host clamps 0..999 and doesn't document 0 as hidden; null is the documented clear.
+- 2026-12-29: Panel-scoped badge approach (no background/statusSection contribution). — minimal scope; user approved plan.
+- 2026-12-29: Cross-project runs stay visible but catch HOST_REJECTED with a visible banner. — openWorkflowRun rejects runs outside current project's scope; hiding them would lose the cross-project overview feature.
+- 2026-12-29: Phone (ready.device.formFactor === 'phone') hides/disables openSurface('workflows') calls. — workflows surface is UNSUPPORTED on phone; openWorkflowRun itself opens the Workflows tab on phone and is fine.
+- 2026-12-29: Single custom listbox rendering (not one mountList per group). — mountList has no header item type and N instances fragment keyboard navigation/ARIA; custom single listbox with injected CSS using host theme tokens.
+- 2026-12-29: Load path parallelized with small concurrency cap, full run paging via runsOffset until complete, snapshot error/unavailable → banner, re-entrancy guard, in-place updates preserving scroll/focus. — rubber-duck findings on N+1 serial scan, 100-run page cap, silent error states, refresh race.
+- 2026-12-29: stateTone returns valid Tone only ('default' removed). — 'default' is not a Tone; applyTone wrote data-tone="default" which matched no CSS rule.
+- 2026-12-29: Panel icon: package.json openchamber.icon "git-merge" → "flow-chart". — flow-chart is the Workflows panel's own icon; Remixicon kebab name accepted by manifest.
+- 2026-12-29: t2 is verification with per-requirement evidence (build+guest-check, code trace of all 8 requirements, link-error/tone/paging checks); host-visual items flagged for manual check. — rubber-duck: t2 as originally worded was unverifiable.
+
+## Findings & risks
+- Guest run summaries (SDK GuestWorkflowRun) have NO savedName/workflow id: fields = id, sessionId, name, description, state, attempt, createdAt, startedAt, endedAt, currentPhase, phases, agents, agentsTotal.
+- run.name == savedName in 100% of 260 stored runs in ~/.config/openchamber/workflow-runs (4 distinct workflows). run.name is agent-written (SDK doc) and truncated to 64 chars; grouping key is a heuristic, mitigated by scoping groups per project.
+- openWorkflowRun requires the run be in scope of both the frame and the visible Workflows panel; cross-project runs return HOST_REJECTED (WORKFLOW_RUNS.md).
+- openSurface('workflows') is UNSUPPORTED on phone (not in phone workspace-tab allowlist); host allowlist verified in app bundle = [diff, walkthrough, file, context, chat, browser, git, pr, notes, terminal, workflows, subagents, pages].
+- Badge: memory-only useGuestBadgeStore; opening panel clears it; no always-on guest runtime. setBadge(count) clamps 0..999; null clears.
+- Guest run schema caps: 100 runs/page (runsOffset paging), 100 agents (compare agents.length to agentsTotal), 100 phases, name 64 chars, description 500.
+- SDK ui kit: mountList has leading (textContent only — no SVG), subtitle, meta, badge{label,tone}; tones = neutral|primary|success|warning|error|info. No header/section item type. mountBanner, mountEmpty, mountSpinner, mountText, mountButton available. CSS injected by ensureStyle in ui/dom.js.
+- index.html has no viewport meta (check: it's a bare shell with #root + main.js).
+- Build: node_modules/.bin/openchamber-guest-bundle panel/main.ts panel/main.js (browser IIFE, minified). No package-lock.json; node_modules present, untracked by .gitignore (which lists node_modules/, .DS_Store, bun.lockb).
+- .opencode/ is NOT gitignored — ledger is tracked and must be committed with explicit paths (never git add -A; .opencode/.modelselect-cache/ is untracked cache noise, exclude).
+- Run data dir: ~/.config/openchamber/workflow-runs/ (wf_*.json, 260 files). DIRECTORY_NAME="workflow-runs".
+- host.openSession(sessionId, options?) exists but is NOT used per user decision (run detail, not session chat).
