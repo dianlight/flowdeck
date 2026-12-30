@@ -17,6 +17,18 @@ import {
 const host = connectHost();
 const root = document.querySelector<HTMLElement>('#root')!;
 
+interface RunAgentInfo {
+  id?: string;
+  name?: string;
+  model?: string;
+  state: string;
+}
+
+interface RunPhaseInfo {
+  name: string;
+  state?: string;
+}
+
 interface RunInfo {
   sessionId: string | null;
   sessionTitle: string;
@@ -29,7 +41,8 @@ interface RunInfo {
   attempt: number;
   currentPhase: string | null;
   agentsTotal: number;
-  agents: { state: string }[];
+  agents: RunAgentInfo[];
+  phases: RunPhaseInfo[];
   createdAt: number;
   startedAt: number | null;
   endedAt: number | null;
@@ -49,6 +62,7 @@ const DISK_CONCURRENCY = 6;
 const DISK_DIR = '~/.config/openchamber/workflow-runs';
 const DISK_FILE_RE = /^wf_.*\.json$/;
 const FILE_VERSION_MAX = 2;
+const PAGE_SIZE = 10;
 const INCOMPLETE_STATES = new Set(['running', 'awaiting-approval', 'waiting']);
 const GLYPHS: Record<string, string> = {
   completed: '✓',
@@ -99,6 +113,7 @@ html, body { margin: 0; padding: 0; height: 100%; }
 button.fd-gh-project { cursor: pointer; }
 button.fd-gh-project:hover { text-decoration: underline; color: var(--oc-fg, #111827); }
 .fd-gh-count { margin-left: auto; flex: 0 0 auto; }
+.fd-gh-failed { flex: 0 0 auto; }
 .fd-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 22px; border-radius: 6px; cursor: pointer; min-width: 0; }
 .fd-row:hover { background: var(--oc-hover, rgba(0, 0, 0, 0.05)); }
 .fd-row[data-active="true"] { background: var(--oc-selection, rgba(0, 0, 0, 0.1)); }
@@ -112,6 +127,9 @@ button.fd-gh-project:hover { text-decoration: underline; color: var(--oc-fg, #11
 .fd-row-title { font-size: 0.875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fd-row-sub { font-size: 0.75rem; color: var(--oc-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fd-row-badge { flex: 0 0 auto; }
+.fd-show-more-wrap { padding: 4px 6px 4px 22px; }
+.fd-show-more { background: none; border: 1px solid var(--oc-border, #e5e7eb); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 0.75rem; color: var(--oc-muted, #6b7280); cursor: pointer; }
+.fd-show-more:hover { color: var(--oc-fg, #111827); background: var(--oc-hover, rgba(0, 0, 0, 0.05)); }
 .fd-notice { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--oc-border, #e5e7eb); background: var(--oc-surface, #f9fafb); }
 .fd-notice[data-tone="warning"] { border-color: color-mix(in srgb, var(--oc-warning, #d97706) 35%, var(--oc-border, #e5e7eb)); }
 .fd-notice[data-tone="error"] { border-color: color-mix(in srgb, var(--oc-error, #dc2626) 35%, var(--oc-border, #e5e7eb)); }
@@ -119,6 +137,31 @@ button.fd-gh-project:hover { text-decoration: underline; color: var(--oc-fg, #11
 .fd-notice-title { font-size: 0.8125rem; font-weight: 600; }
 .fd-notice-text { font-size: 0.75rem; color: var(--oc-muted, #6b7280); margin-top: 2px; }
 .fd-notice-actions { display: flex; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; }
+.fd-detail { display: flex; flex-direction: column; gap: 12px; padding: 8px 4px; }
+.fd-detail-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fd-back { background: none; border: 1px solid var(--oc-border, #e5e7eb); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 0.8125rem; color: var(--oc-fg, #111827); cursor: pointer; }
+.fd-back:hover { background: var(--oc-hover, rgba(0, 0, 0, 0.05)); }
+.fd-open-host { background: none; border: 1px solid var(--oc-border, #e5e7eb); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 0.8125rem; color: var(--oc-fg, #111827); cursor: pointer; }
+.fd-open-host:hover { background: var(--oc-hover, rgba(0, 0, 0, 0.05)); }
+.fd-detail-note { font-size: 0.75rem; color: var(--oc-muted, #6b7280); }
+.fd-detail-header { display: flex; flex-direction: column; gap: 8px; }
+.fd-detail-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fd-detail-title { font-size: 1rem; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-detail-meta { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--oc-border, #e5e7eb); border-bottom: 1px solid var(--oc-border, #e5e7eb); }
+.fd-detail-meta-line { display: flex; gap: 8px; font-size: 0.8125rem; min-width: 0; }
+.fd-detail-key { flex: 0 0 110px; color: var(--oc-muted, #6b7280); }
+.fd-detail-val { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.fd-detail-section { display: flex; flex-direction: column; gap: 6px; }
+.fd-detail-section-head { display: flex; align-items: baseline; gap: 8px; }
+.fd-detail-section-title { font-size: 0.875rem; font-weight: 600; }
+.fd-detail-section-count { font-size: 0.75rem; color: var(--oc-muted, #6b7280); }
+.fd-detail-list { display: flex; flex-direction: column; gap: 4px; }
+.fd-detail-item { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
+.fd-detail-item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.fd-detail-item-name { font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-detail-item-sub { font-size: 0.75rem; color: var(--oc-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-detail-item-state { flex: 0 0 auto; }
+.fd-detail-empty { font-size: 0.8125rem; color: var(--oc-muted, #6b7280); }
 `;
 
 const PENDING_RUN_KEY = 'flowdeck.pendingOpenRun';
@@ -131,8 +174,15 @@ let projectLatestSession = new Map<string, string>();
 let projectDirs = new Map<string, string>();
 let collapsedGroups = new Set<string>();
 let collapseTouched = new Set<string>();
+const visibleCounts = new Map<string, number>();
 let loading = false;
 let activeId: string | null = null;
+let selectedRunKey: string | null = null;
+let detailAgentLimit = PAGE_SIZE;
+let detailPhaseLimit = PAGE_SIZE;
+let listScrollTop = 0;
+let pendingListScrollTop: number | null = null;
+let pendingDetailScrollTop: number | null = null;
 let loadNotice: BannerProps | null = null;
 let actionNotice: BannerProps | null = null;
 let switchRunNotice: RunInfo | null = null;
@@ -225,7 +275,13 @@ function toRunInfo(run: GuestWorkflowRun, session: GuestSessionRecord, project: 
     attempt: run.attempt,
     currentPhase: run.currentPhase || null,
     agentsTotal: run.agentsTotal || 0,
-    agents: run.agents || [],
+    agents: (run.agents || []).map((a) => ({
+      id: a.sessionId || String(a.index),
+      name: a.phase ? `#${a.index + 1} ${a.phase}` : `Agent ${a.index + 1}`,
+      model: undefined,
+      state: a.state || '',
+    })),
+    phases: (run.phases || []).map((p) => ({ name: p })),
     createdAt: run.createdAt || 0,
     startedAt: run.startedAt ?? null,
     endedAt: run.endedAt ?? null,
@@ -311,7 +367,7 @@ function buildRow(run: RunInfo, id: string, pos: number, setSize: number): HTMLD
 
   const main = document.createElement('div');
   main.className = 'fd-row-main';
-  main.append(span('fd-row-title', run.sessionTitle || run.sessionId));
+  main.append(span('fd-row-title', run.sessionTitle || run.sessionId || 'Trigger run'));
   const parts: string[] = [];
   if (run.currentPhase) parts.push(run.currentPhase);
   parts.push(`attempt ${run.attempt}`);
@@ -329,7 +385,7 @@ function buildRow(run: RunInfo, id: string, pos: number, setSize: number): HTMLD
   row.addEventListener('click', () => {
     setActive(id);
     listEl?.focus();
-    void openRun(run);
+    openRunDetail(run);
   });
   return row;
 }
@@ -347,6 +403,13 @@ function toggleGroup(group: RunGroup, currentProject: string | null): void {
   render();
 }
 
+function visibleCountFor(key: string, total: number): number {
+  const stored = visibleCounts.get(key) ?? PAGE_SIZE;
+  if (total <= 0) return PAGE_SIZE;
+  const clamped = Math.max(PAGE_SIZE, Math.min(stored, total));
+  return clamped;
+}
+
 function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>, currentProject: string | null): { el: HTMLElement; items: NavigableItem[] } {
   const list = document.createElement('div');
   list.className = 'oc-sdk fd-list';
@@ -356,7 +419,10 @@ function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>, currentPro
   const items: NavigableItem[] = [];
   let headSeq = 0;
   let pos = 0;
-  const total = groups.reduce((n, g) => n + g.runs.length, 0);
+  const total = groups.reduce((n, g) => {
+    if (isGroupCollapsed(g, currentProject)) return n;
+    return n + Math.min(visibleCountFor(g.key, g.runs.length), g.runs.length);
+  }, 0);
   for (const group of groups) {
     const collapsed = isGroupCollapsed(group, currentProject);
     const groupEl = document.createElement('div');
@@ -381,6 +447,13 @@ function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>, currentPro
     toggle.addEventListener('click', () => { toggleGroup(group, currentProject); listEl?.focus(); });
     toggle.addEventListener('keydown', (event) => event.stopPropagation());
     head.append(toggle);
+
+    const latest = group.runs[0];
+    if (latest && latest.state === 'failed') {
+      const failedHost = span('fd-gh-failed', '');
+      head.append(failedHost);
+      mountBadge(failedHost, { label: 'Last failed', tone: 'error' });
+    }
 
     if (!isPhone) {
       const openBtn = document.createElement('button');
@@ -411,11 +484,30 @@ function buildListbox(groups: RunGroup[], byId: Map<string, RunInfo>, currentPro
     groupEl.append(head);
 
     if (!collapsed) {
-      for (const run of group.runs) {
+      const visible = visibleCountFor(group.key, group.runs.length);
+      const shownRuns = group.runs.slice(0, visible);
+      for (const run of shownRuns) {
         const id = optionKey(run);
         items.push({ id });
         pos += 1;
         groupEl.append(buildRow(run, id, pos, total));
+      }
+      if (group.runs.length > shownRuns.length) {
+        const moreWrap = document.createElement('div');
+        moreWrap.className = 'fd-show-more-wrap';
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'fd-show-more';
+        more.tabIndex = -1;
+        const remaining = group.runs.length - shownRuns.length;
+        more.textContent = `Show 10 more (${remaining} remaining)`;
+        more.addEventListener('click', () => {
+          visibleCounts.set(group.key, shownRuns.length + PAGE_SIZE);
+          render();
+        });
+        more.addEventListener('keydown', (event) => event.stopPropagation());
+        moreWrap.append(more);
+        groupEl.append(moreWrap);
       }
     }
     list.append(groupEl);
@@ -444,7 +536,7 @@ function onListKeydown(event: KeyboardEvent): void {
   if ((event.key === 'Enter' || event.key === ' ') && activeId) {
     event.preventDefault();
     const run = currentById.get(activeId);
-    if (run) void openRun(run);
+    if (run) openRunDetail(run);
   }
 }
 
@@ -493,7 +585,9 @@ function paintBanners(): void {
 
 function paintContent(): void {
   if (!scroller) return;
-  const scrollTop = scroller.scrollTop;
+  const currentScroll = scroller.scrollTop;
+  const listScrollTopToRestore = pendingListScrollTop ?? currentScroll;
+  pendingListScrollTop = null;
   const hadFocus = document.activeElement instanceof Node && scroller.contains(document.activeElement);
   scroller.replaceChildren();
   listEl = null;
@@ -504,7 +598,25 @@ function paintContent(): void {
 
   if (loading && groups.length === 0) {
     mountSpinner(scroller, { label: 'Loading workflow runs…' });
-  } else if (groups.length === 0) {
+    return;
+  }
+
+  if (selectedRunKey) {
+    const run = byId.get(selectedRunKey);
+    if (run) {
+      const detailScroll = pendingDetailScrollTop ?? currentScroll;
+      pendingDetailScrollTop = null;
+      scroller.append(buildDetail(run));
+      scroller.scrollTop = detailScroll;
+      const back = scroller.querySelector<HTMLButtonElement>('[data-fd-back]');
+      if (back) back.focus();
+      return;
+    }
+    // Selected run disappeared after refresh; fall back to list.
+    selectedRunKey = null;
+  }
+
+  if (groups.length === 0) {
     if (!loadNotice) {
       mountEmpty(scroller, {
         title: 'No workflow runs',
@@ -522,7 +634,7 @@ function paintContent(): void {
     setActive(activeId);
   }
 
-  scroller.scrollTop = scrollTop;
+  scroller.scrollTop = listScrollTopToRestore;
   if (hadFocus && listEl) listEl.focus();
 }
 
@@ -613,16 +725,27 @@ async function consumePendingOpenRun(): Promise<void> {
   }
 }
 
-async function openRun(run: RunInfo): Promise<void> {
-  if (!run.sessionId) {
-    actionNotice = {
-      tone: 'warning',
-      title: 'Started by a trigger — the host only opens runs launched from a session.',
-      action: { label: 'Dismiss', onClick: () => { actionNotice = null; render(); } },
-    };
-    render();
-    return;
-  }
+function openRunDetail(run: RunInfo): void {
+  listScrollTop = scroller?.scrollTop ?? 0;
+  selectedRunKey = optionKey(run);
+  detailAgentLimit = PAGE_SIZE;
+  detailPhaseLimit = PAGE_SIZE;
+  pendingDetailScrollTop = 0;
+  actionNotice = null;
+  switchRunNotice = null;
+  render();
+}
+
+function closeDetail(): void {
+  selectedRunKey = null;
+  pendingDetailScrollTop = null;
+  pendingListScrollTop = listScrollTop;
+  render();
+  listEl?.focus();
+}
+
+async function openRunInHost(run: RunInfo): Promise<void> {
+  if (!run.sessionId) return;
   try {
     await host.openWorkflowRun(run.sessionId, run.runId);
     if (actionNotice || switchRunNotice) {
@@ -645,6 +768,161 @@ async function openRun(run: RunInfo): Promise<void> {
     }
     render();
   }
+}
+
+interface DetailItem {
+  name: string;
+  state?: string;
+  model?: string;
+  id?: string;
+}
+
+function buildDetailSection(
+  title: string,
+  items: DetailItem[],
+  limit: number,
+  setLimit: (n: number) => void,
+  totalCount?: number,
+): HTMLElement {
+  const section = document.createElement('div');
+  section.className = 'fd-detail-section';
+  const head = document.createElement('div');
+  head.className = 'fd-detail-section-head';
+  head.append(span('fd-detail-section-title', title));
+  const countText = totalCount && totalCount > items.length ? `${items.length} of ${totalCount}` : String(items.length);
+  head.append(span('fd-detail-section-count', countText));
+  section.append(head);
+
+  if (items.length === 0) {
+    section.append(span('fd-detail-empty', `No ${title.toLowerCase()}`));
+    return section;
+  }
+
+  const shown = items.slice(0, Math.max(PAGE_SIZE, limit));
+  const list = document.createElement('div');
+  list.className = 'fd-detail-list';
+  for (const item of shown) {
+    const row = document.createElement('div');
+    row.className = 'fd-detail-item';
+    const left = document.createElement('div');
+    left.className = 'fd-detail-item-main';
+    left.append(span('fd-detail-item-name', item.name));
+    const bits: string[] = [];
+    if (item.id && item.id !== item.name) bits.push(item.id);
+    if (item.model) bits.push(item.model);
+    if (bits.length) left.append(span('fd-detail-item-sub', bits.join(' · ')));
+    row.append(left);
+    if (item.state) {
+      const st = span('fd-detail-item-state', '');
+      row.append(st);
+      mountBadge(st, { label: stateLabel(item.state), tone: stateTone(item.state) });
+    }
+    list.append(row);
+  }
+  section.append(list);
+
+  if (items.length > shown.length) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'fd-show-more';
+    const remaining = items.length - shown.length;
+    more.textContent = `Show 10 more (${remaining} remaining)`;
+    more.addEventListener('click', () => setLimit(shown.length + PAGE_SIZE));
+    section.append(more);
+  }
+  return section;
+}
+
+function buildDetail(run: RunInfo): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'oc-sdk fd-detail';
+
+  const top = document.createElement('div');
+  top.className = 'fd-detail-top';
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'fd-back';
+  back.dataset.fdBack = 'true';
+  back.textContent = '← Back';
+  back.addEventListener('click', () => closeDetail());
+  top.append(back);
+
+  if (run.sessionId && !isPhone) {
+    const openHost = document.createElement('button');
+    openHost.type = 'button';
+    openHost.className = 'fd-open-host';
+    openHost.textContent = 'Open in Workflows ↗';
+    openHost.addEventListener('click', () => { void openRunInHost(run); });
+    top.append(openHost);
+  } else if (!run.sessionId) {
+    top.append(span('fd-detail-note', 'Trigger run — no session to open in Workflows'));
+  }
+  wrap.append(top);
+
+  const header = document.createElement('div');
+  header.className = 'fd-detail-header';
+  const titleRow = document.createElement('div');
+  titleRow.className = 'fd-detail-title-row';
+  const glyph = span('fd-glyph', glyphFor(run.state));
+  glyph.dataset.tone = stateTone(run.state);
+  glyph.setAttribute('aria-hidden', 'true');
+  titleRow.append(glyph, span('fd-detail-title', run.name));
+  const badgeHost = span('fd-row-badge', '');
+  titleRow.append(badgeHost);
+  mountBadge(badgeHost, { label: stateLabel(run.state), tone: stateTone(run.state) });
+  header.append(titleRow);
+
+  const meta = document.createElement('div');
+  meta.className = 'fd-detail-meta';
+  const metaLines: Array<[string, string]> = [
+    ['Workflow', run.name],
+    ['Run / session', run.sessionTitle || run.sessionId || 'Trigger run'],
+    ['Project', run.projectName],
+    ['State', stateLabel(run.state)],
+    ['Attempt', String(run.attempt)],
+  ];
+  if (run.createdAt) metaLines.push(['Created', `${new Date(run.createdAt).toLocaleString()} (${relativeText(run.createdAt)})`]);
+  if (run.startedAt) metaLines.push(['Started', new Date(run.startedAt).toLocaleString()]);
+  if (run.endedAt) metaLines.push(['Ended', new Date(run.endedAt).toLocaleString()]);
+  const dur = durationText(run);
+  if (dur) metaLines.push(['Duration', dur]);
+  if (run.currentPhase) metaLines.push(['Current phase', run.currentPhase]);
+  for (const [label, value] of metaLines) {
+    const line = document.createElement('div');
+    line.className = 'fd-detail-meta-line';
+    const k = document.createElement('span');
+    k.className = 'fd-detail-key';
+    k.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'fd-detail-val';
+    v.textContent = value;
+    line.append(k, v);
+    meta.append(line);
+  }
+  header.append(meta);
+  wrap.append(header);
+
+  const phaseItems: DetailItem[] = run.phases.map((p, i) => ({
+    name: p.name || `Phase ${i + 1}`,
+    state: p.state,
+  }));
+  wrap.append(buildDetailSection('Phases', phaseItems, detailPhaseLimit, (next) => {
+    detailPhaseLimit = next;
+    render();
+  }));
+
+  const agentItems: DetailItem[] = run.agents.map((a, i) => ({
+    name: a.name || a.id || `Agent ${i + 1}`,
+    state: a.state,
+    model: a.model,
+    id: a.id,
+  }));
+  wrap.append(buildDetailSection('Agents', agentItems, detailAgentLimit, (next) => {
+    detailAgentLimit = next;
+    render();
+  }, run.agentsTotal));
+
+  return wrap;
 }
 
 async function openWorkflows(): Promise<void> {
@@ -727,12 +1005,35 @@ function toDiskRunInfo(record: DiskRunRecord, projects: GuestProject[]): RunInfo
 
   const agentsRaw = Array.isArray(record.agents) ? record.agents : [];
   const agents = agentsRaw
-    .filter((a): a is { state?: unknown } => Boolean(a) && typeof a === 'object')
-    .map((a) => ({ state: asString((a as { state?: unknown }).state) }));
+    .filter((a): a is Record<string, unknown> => Boolean(a) && typeof a === 'object')
+    .map((a) => {
+      const key = asString(a.key).trim();
+      const label = asString(a.label).trim();
+      const model = asString(a.model).trim() || asString(a.modelUsed).trim();
+      const idVal = key || asString(a.id).trim() || asString(a.sessionId).trim();
+      return {
+        id: idVal || undefined,
+        name: label || undefined,
+        model: model || undefined,
+        state: asString(a.state),
+      };
+    });
   const agentsStarted = asNumber(record.agentsStarted);
   const agentsTotal = agentsStarted !== null && agentsStarted > agents.length
     ? agentsStarted
     : (asNumber(record.agentsTotal) ?? agents.length);
+
+  const phasesRaw = Array.isArray(record.phases) ? record.phases : [];
+  const phases = phasesRaw
+    .filter((p): p is Record<string, unknown> | string => typeof p === 'string' || (Boolean(p) && typeof p === 'object'))
+    .map((p) => {
+      if (typeof p === 'string') return { name: p };
+      const obj = p as Record<string, unknown>;
+      return {
+        name: asString(obj.name).trim() || asString(obj.title).trim() || 'Phase',
+        state: asString(obj.state).trim() || undefined,
+      };
+    });
 
   const project = projectForDirectory(directory, projects);
   return {
@@ -748,6 +1049,7 @@ function toDiskRunInfo(record: DiskRunRecord, projects: GuestProject[]): RunInfo
     currentPhase: currentPhaseRaw || null,
     agentsTotal,
     agents,
+    phases,
     createdAt,
     startedAt,
     endedAt,
